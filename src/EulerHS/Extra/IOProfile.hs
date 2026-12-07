@@ -31,7 +31,10 @@ data IOEvent = IOEvent
     ioEndMs :: Double,
     -- | Haskell thread that ran the call (shown form of ThreadId).
     ioThread :: Text,
-    ioOk :: Bool
+    ioOk :: Bool,
+    -- | "Module:line" in the application that made the call (the nearest call
+    -- site outside euler-hs, e.g. where 'L.runDB' was called). Empty when unknown.
+    ioCaller :: Text
   }
   deriving stock (Show)
 
