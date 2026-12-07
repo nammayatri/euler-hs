@@ -732,7 +732,7 @@ interpretFlowMethod mbFlowGuid flowRt@(R.FlowRuntime {..}) (L.RunKVDB cName act 
     shouldReadFromMaster <- readMVar _optionsLocal >>= \m ->
       pure $ fmap (unsafeCoerce @Any @Bool) (Map.lookup (mkOptionKey UseMasterRedis) m)
     -- print ("shouldReadFromMaster => " <> show shouldReadFromMaster :: Text)
-    val <- next <$> runKVDBInMasterOrReplica shouldReadFromMaster cName _kvdbConnections act
+    res <- runKVDBInMasterOrReplica shouldReadFromMaster cName _kvdbConnections act
     tock <- EEMF.getCurrentDateInMillisIO
     let elapsedMillis = tock - tick
     when (elapsedMillis >= redisWarnMillis) $
@@ -743,8 +743,8 @@ interpretFlowMethod mbFlowGuid flowRt@(R.FlowRuntime {..}) (L.RunKVDB cName act 
                <> "> : took " <> Text.pack (show elapsedMillis) <> "ms (includes connection checkout)")
             Nothing
     void $ EEMF.incrementRedisLatencyMetric flowRt (tock-tick)
-    reportIOProfile flowRt IOP.KvRedisCall cName tick tock True
-    pure val
+    reportIOProfile flowRt IOP.KvRedisCall cName tick tock (isRight res)
+    pure (next res)
   where
     redisWarnMillis :: Double
     redisWarnMillis = 2000
