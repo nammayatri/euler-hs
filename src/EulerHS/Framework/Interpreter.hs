@@ -19,6 +19,7 @@ import qualified Data.ByteString as Strict
 import qualified Data.ByteString.Lazy as Lazy
 import qualified Data.CaseInsensitive as CI
 import qualified Data.DList as DL
+import qualified Data.List as List
 import           Data.Either.Extra (mapLeft)
 import qualified Data.HashMap.Strict as HM
 import           Data.IORef (readIORef, writeIORef)
@@ -90,6 +91,7 @@ import           System.Process (readCreateProcess, shell)
 import           System.Timeout (timeout)
 import           System.Environment (lookupEnv)
 import           System.IO.Unsafe (unsafePerformIO)
+import           GHC.Stack (CallStack, getCallStack, srcLocModule, srcLocStartLine)
 import           Data.Char (toLower)
 import           Unsafe.Coerce (unsafeCoerce)
 import qualified EulerHS.Extra.Monitoring.Flow as EEMF
@@ -238,7 +240,9 @@ displayEitherException prefix = either (Left . (prefix <>) . Text.pack . Excepti
 
 -- | Report a physical IO call to the request's profiling sink, if one is
 -- installed in the local options. Never lets a sink failure affect the call.
-reportIOProfile :: R.FlowRuntime -> IOP.IOKind -> Text -> Double -> Double -> Bool -> IO ()
+-- 'HasCallStack' carries the stack that 'L.runDB' / 'L.runKVDB' were called with,
+-- so the event names the application code that made the call.
+reportIOProfile :: HasCallStack => R.FlowRuntime -> IOP.IOKind -> Text -> Double -> Double -> Bool -> IO ()
 reportIOProfile flowRt kind target startMs endMs ok = do
   mbSink <- EEMF.getOptionLocalIO flowRt IOP.IOProfileSinkKey
   whenJust mbSink $ \sink -> do
@@ -251,7 +255,17 @@ reportIOProfile flowRt kind target startMs endMs ok = do
         , IOP.ioEndMs = endMs
         , IOP.ioThread = show tid
         , IOP.ioOk = ok
+        , IOP.ioCaller = callerOutsideEuler callStack
         }
+
+-- | "Module:line" of the nearest call site outside euler-hs, e.g. the line in the
+-- application that called 'L.runDB'. Empty when the stack never leaves euler-hs
+-- (a caller without 'HasCallStack' cuts the stack short).
+callerOutsideEuler :: CallStack -> Text
+callerOutsideEuler cs =
+  case filter (not . List.isPrefixOf "EulerHS." . srcLocModule) (map snd (getCallStack cs)) of
+    loc : _ -> Text.pack (srcLocModule loc) <> ":" <> show (srcLocStartLine loc)
+    [] -> ""
 
 interpretFlowMethod :: Maybe FlowGUID -> R.FlowRuntime -> L.FlowMethod a -> IO a
 interpretFlowMethod _ R.FlowRuntime {_httpClientManagers, _defaultHttpClientManager} (L.LookupHTTPManager mbMgrSel next) =
