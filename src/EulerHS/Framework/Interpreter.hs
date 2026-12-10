@@ -366,9 +366,10 @@ interpretFlowMethod _ R.FlowRuntime {..} (L.SetOption k v next) =
 
 interpretFlowMethod _ R.FlowRuntime {..} (L.SetLoggerContext k v next) =
   fmap next $ do
-    m <- readIORef $ R._logContext . R._loggerRuntime $ _coreRuntime
-    let newMap = HM.insert k v m
-    writeIORef (R._logContext . R._loggerRuntime $ _coreRuntime) newMap
+    -- Strict: a lazy write stacks an unevaluated HM.insert per call (every forkFlow
+    -- calls this with a fresh "flow_guid"), and the chain is never collapsed unless
+    -- something reads the map.
+    atomicModifyIORef' (R._logContext . R._loggerRuntime $ _coreRuntime) $ \m -> (HM.insert k v m, ())
 
 interpretFlowMethod _ R.FlowRuntime {..} (L.GetLoggerContext k next) =
   fmap next $ do
@@ -377,8 +378,7 @@ interpretFlowMethod _ R.FlowRuntime {..} (L.GetLoggerContext k next) =
 
 interpretFlowMethod _ R.FlowRuntime {..} (L.SetLoggerContextMap newMap next) =
   fmap next $ do
-    oldMap <- readIORef $ R._logContext . R._loggerRuntime $ _coreRuntime
-    writeIORef (R._logContext . R._loggerRuntime $ _coreRuntime) (HM.union newMap oldMap)
+    atomicModifyIORef' (R._logContext . R._loggerRuntime $ _coreRuntime) $ \oldMap -> (HM.union newMap oldMap, ())
 
 interpretFlowMethod _ R.FlowRuntime {..} (L.ModifyOption k fn next) =
   fmap next $ do 
