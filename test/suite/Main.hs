@@ -33,6 +33,7 @@ import qualified EulerHS.Interpreters as I
 import qualified EulerHS.Language as L
 import qualified EulerHS.Runtime as R
 import qualified EulerHS.Types as ET
+import qualified IOProfileSpec
 import JsonbLiveTests (runJsonbTests)
 import KvLiveTests (runKvLiveTests, runRecacheTests)
 import qualified Options
@@ -107,7 +108,7 @@ orchestrate = do
   putStrLn "\n############################################################"
   putStrLn "#  extra — aeson option deriving (hspec)"
   putStrLn "############################################################"
-  exSum <- hspecResult Options.spec
+  exSum <- hspecResult (Options.spec >> IOProfileSpec.spec)
 
   putStrLn "\n############################################################"
   putStrLn "#  db — SQLite query-builder + pgexercises clubdata (hspec)"

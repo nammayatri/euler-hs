@@ -238,25 +238,37 @@ displayEitherException prefix = either (Left . (prefix <>) . Text.pack . Excepti
 -- translateHeaderName :: CI.CI Strict.ByteString -> Text.Text
 -- translateHeaderName = Encoding.decodeUtf8' . CI.original
 
--- | Report a physical IO call to the request's profiling sink, if one is
--- installed in the local options. Never lets a sink failure affect the call.
+-- | The profiling sink in an options map that the caller has already read, if any.
+-- Uses the key built once ('IOP.ioProfileSinkOptionKey') instead of rebuilding it per call.
+lookupIOProfileSink :: Map.Map Text Any -> Maybe IOP.IOProfileSink
+lookupIOProfileSink = fmap (unsafeCoerce @Any @IOP.IOProfileSink) . Map.lookup IOP.ioProfileSinkOptionKey
+
+-- | Report a physical IO call to a profiling sink. Call it only when a sink is
+-- installed ('lookupIOProfileSink'), and pass the lazy arguments as they are:
+-- they are forced here, once, when the event is built. Never lets a sink
+-- exception affect the call (slowness is not contained: the sink runs on this
+-- thread, see 'IOP.IOProfileSink').
 -- 'HasCallStack' carries the stack that 'L.runDB' / 'L.runKVDB' were called with,
 -- so the event names the application code that made the call.
-reportIOProfile :: HasCallStack => R.FlowRuntime -> IOP.IOKind -> Text -> Double -> Double -> Bool -> IO ()
-reportIOProfile flowRt kind target startMs endMs ok = do
-  mbSink <- EEMF.getOptionLocalIO flowRt IOP.IOProfileSinkKey
-  whenJust mbSink $ \sink -> do
-    tid <- myThreadId
-    void . tryAny . IOP.reportIOEvent sink $
-      IOP.IOEvent
-        { IOP.ioKind = kind
-        , IOP.ioTarget = target
-        , IOP.ioStartMs = startMs
-        , IOP.ioEndMs = endMs
-        , IOP.ioThread = show tid
-        , IOP.ioOk = ok
-        , IOP.ioCaller = callerOutsideEuler callStack
-        }
+reportIOProfile :: HasCallStack => IOP.IOProfileSink -> IOP.IOKind -> Text -> Double -> Double -> Bool -> IO ()
+reportIOProfile sink kind target startMs endMs ok = do
+  tid <- myThreadId
+  void . tryAny $ do
+    -- IOEvent has strict fields: 'evaluate' forces them all here, so the event
+    -- no longer references the DB rows / Redis reply behind 'ok' and 'target',
+    -- nor the 'ThreadId'.
+    ev <-
+      Exception.evaluate
+        IOP.IOEvent
+          { IOP.ioKind = kind
+          , IOP.ioTarget = target
+          , IOP.ioStartMs = startMs
+          , IOP.ioEndMs = endMs
+          , IOP.ioThread = show tid
+          , IOP.ioOk = ok
+          , IOP.ioCaller = callerOutsideEuler callStack
+          }
+    IOP.reportIOEvent sink ev
 
 -- | "Module:line" of the nearest call site outside euler-hs, e.g. the line in the
 -- application that called 'L.runDB'. Empty when the stack never leaves euler-hs
@@ -636,8 +648,8 @@ interpretFlowMethod mbFlowGuid flowRt (L.RunDB conn sqlDbMethod runInTransaction
                . L.logMessage' Debug ("RunDB Impl" :: String) $ Message (Just $ A.toJSON msg) Nothing -- log_todo
           else pure ()
     rawSqlTVar <- newTVarIO mempty
-    lenientRowDecode <- readMVar (R._optionsLocal flowRt) >>= \m ->
-      pure $ maybe False (unsafeCoerce @Any @Bool) (Map.lookup (mkOptionKey LenientDecodeEnabled) m)
+    optsLocal <- readMVar (R._optionsLocal flowRt)
+    let lenientRowDecode = maybe False (unsafeCoerce @Any @Bool) (Map.lookup (mkOptionKey LenientDecodeEnabled) optsLocal)
     let onRowSkipped err =
           runLogger mbFlowGuid (R._loggerRuntime . R._coreRuntime $ flowRt)
             . L.logMessage' Error ("LENIENT_ROW_SKIPPED" :: String)
@@ -679,7 +691,10 @@ interpretFlowMethod mbFlowGuid flowRt (L.RunDB conn sqlDbMethod runInTransaction
         wrapAndSend rawSqlTVar eRes
     tock <- EEMF.getCurrentDateInMillisIO
     void $ EEMF.incrementDBLatencyMetric flowRt (tock-tick)
-    reportIOProfile flowRt IOP.SqlCall (Text.intercalate "; " (snd dbRes)) tick tock (isRight (fst dbRes))
+    -- The arguments are built inside 'whenJust', so with no sink installed
+    -- nothing is allocated for the event.
+    whenJust (lookupIOProfileSink optsLocal) $ \sink ->
+      reportIOProfile sink IOP.SqlCall (Text.intercalate "; " (snd dbRes)) tick tock (isRight (fst dbRes))
     pure (next (fst dbRes))
   where
       wrapAndSend rawSqlLoc eResult = do
@@ -743,8 +758,8 @@ interpretFlowMethod mbFlowGuid flowRt (L.RunDB conn sqlDbMethod runInTransaction
 
 interpretFlowMethod mbFlowGuid flowRt@(R.FlowRuntime {..}) (L.RunKVDB cName act next) = do
     tick <- EEMF.getCurrentDateInMillisIO
-    shouldReadFromMaster <- readMVar _optionsLocal >>= \m ->
-      pure $ fmap (unsafeCoerce @Any @Bool) (Map.lookup (mkOptionKey UseMasterRedis) m)
+    optsLocal <- readMVar _optionsLocal
+    let shouldReadFromMaster = fmap (unsafeCoerce @Any @Bool) (Map.lookup (mkOptionKey UseMasterRedis) optsLocal)
     -- print ("shouldReadFromMaster => " <> show shouldReadFromMaster :: Text)
     res <- runKVDBInMasterOrReplica shouldReadFromMaster cName _kvdbConnections act
     tock <- EEMF.getCurrentDateInMillisIO
@@ -757,7 +772,8 @@ interpretFlowMethod mbFlowGuid flowRt@(R.FlowRuntime {..}) (L.RunKVDB cName act 
                <> "> : took " <> Text.pack (show elapsedMillis) <> "ms (includes connection checkout)")
             Nothing
     void $ EEMF.incrementRedisLatencyMetric flowRt (tock-tick)
-    reportIOProfile flowRt IOP.KvRedisCall cName tick tock (isRight res)
+    whenJust (lookupIOProfileSink optsLocal) $ \sink ->
+      reportIOProfile sink IOP.KvRedisCall cName tick tock (isRight res)
     pure (next res)
   where
     redisWarnMillis :: Double
