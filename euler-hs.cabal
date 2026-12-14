@@ -219,6 +219,7 @@ test-suite tests
     Schema
     KvLiveTests
     JsonbLiveTests
+    IOProfileSpec
     Options
     SQLDB.TestData.Connections
     SQLDB.TestData.Scenarios.SQLite
