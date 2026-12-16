@@ -87,6 +87,7 @@ library
     EulerHS.Extra.Monitoring.Types
     EulerHS.Extra.Monitoring.Flow
     EulerHS.Extra.IOProfile
+    EulerHS.Options
     EulerHS.Api
 
   other-modules:
@@ -104,7 +105,6 @@ library
     EulerHS.Logger.Language
     EulerHS.Logger.Runtime
     EulerHS.Logger.TinyLogger
-    EulerHS.Options
     EulerHS.PubSub.Interpreter
     EulerHS.PubSub.Language
     EulerHS.SqlDB.Interpreter
