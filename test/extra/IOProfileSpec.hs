@@ -68,7 +68,7 @@ eventFromResult = do
 {-# NOINLINE eventFromResult #-}
 
 -- | What 'IOEvent' would look like with a lazy field.
-newtype LazyEvent = LazyEvent {lazyOk :: Bool}
+data LazyEvent = LazyEvent {lazyOk :: Bool}
 
 lazyEventFromResult :: IO (LazyEvent, Weak (IORef String))
 lazyEventFromResult = do
