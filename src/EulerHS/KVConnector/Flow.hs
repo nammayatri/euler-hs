@@ -1560,6 +1560,7 @@ findAllFromKvRedis ::
     KVConnector (table Identity),
     Serialize.Serialize (table Identity),
     FromJSON (table Identity),
+    ToJSON (table Identity),
     L.MonadFlow m
   ) =>
   DBConfig beM ->
@@ -1883,6 +1884,7 @@ findAllWithKVInBatchConnector ::
     MeshMeta be table,
     KVConnector (table Identity),
     FromJSON (table Identity),
+    ToJSON (table Identity),
     Serialize.Serialize (table Identity),
     L.MonadFlow m,
     B.HasQBuilder be,
