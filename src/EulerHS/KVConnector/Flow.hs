@@ -395,7 +395,7 @@ updateOneWithLockKVConnector dbConf replicaDbConfig meshCfg lockCfg mkSetClause 
           Left err -> pure $ Left err
           Right KVRowMissing | not (null restConns) -> lookupInPeers restConns
           Right found -> pure $ Right found
-      | otherwise = lookupIn (meshCfg {multiCloudReadEnabled = False}) (localKvRedis meshCfg)
+      | otherwise = lookupIn (localOnlyMeshConfig meshCfg) (localKvRedis meshCfg)
 
     lookupInPeers :: [Text] -> m (MeshResult (KVRowLookup table))
     lookupInPeers conns = do
@@ -488,7 +488,7 @@ modifyOneKV dbConf replicaDbConfig meshCfg whereClause mbSetClause updateWoRetur
       case pickCloudResult (localKvRedis meshCfg) cloudResults of
         (conn, kvResult) -> processKvResult kvResult conn updVals setClause
     else do
-      let localOnlyCfg = meshCfg {multiCloudReadEnabled = False}
+      let localOnlyCfg = localOnlyMeshConfig meshCfg
       localKvResult <- findOneFromRedis localOnlyCfg whereClause
       case localKvResult of
         Right ([], []) -> updateInKVOrSQL Nothing updVals setClause (localKvRedis meshCfg)
