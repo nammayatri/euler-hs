@@ -22,6 +22,7 @@ meshConfig =
       kvRedisClouds = [],
       kvRedisCloudFallback = False,
       multiCloudReadEnabled = False,
+      kvRedisMigrationPeers = [],
       redisTtl = 43200,
       kvHardKilled = False,
       tableShardModRange = (0, 128),
