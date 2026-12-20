@@ -26,7 +26,7 @@ import qualified Data.Serialize as Cereal
 import qualified Data.Serialize as Serialize
 import qualified Data.Set as Set
 import qualified Data.Text as T
-import Data.Time.Clock (secondsToNominalDiffTime)
+import Data.Time.Clock (UTCTime, secondsToNominalDiffTime)
 import Data.Time.LocalTime (LocalTime, addLocalTime)
 import qualified Database.Beam as B
 import qualified Database.Beam.Schema.Tables as B
@@ -462,13 +462,26 @@ findOneMatching whereClause = find (`matchWhereClause` whereClause)
 findAllMatching :: B.Beamable table => Where be table -> [table Identity] -> [table Identity]
 findAllMatching whereClause = filter (`matchWhereClause` whereClause)
 
--- Helper function to match and deduplicate rows from all Redis instances
-matchAndDeduplicateKVRows :: (KVConnector (table Identity), B.Beamable table) => MeshConfig -> Where be table -> [table Identity] -> [table Identity] -> [table Identity]
+rowUpdatedAt :: ToJSON (table Identity) => table Identity -> Maybe UTCTime
+rowUpdatedAt row = case A.toJSON row of
+  A.Object obj -> AKM.lookup (AKey.fromString "updatedAt") obj >>= AT.parseMaybe A.parseJSON
+  _ -> Nothing
+
+-- Helper function to match and deduplicate rows from all Redis instances.
+-- A row in both clouds is taken once, by primary key, before the where clause is applied;
+-- the local copy wins unless the peer copy has a strictly later updatedAt.
+matchAndDeduplicateKVRows :: (KVConnector (table Identity), ToJSON (table Identity), B.Beamable table) => MeshConfig -> Where be table -> [table Identity] -> [table Identity] -> [table Identity]
 matchAndDeduplicateKVRows meshCfg whereClause localKvLiveRows peerKvLiveRows =
-  let localMatchedKVLiveRows = findAllMatching whereClause localKvLiveRows
-      peerMatchedKVLiveRows = findAllMatching whereClause peerKvLiveRows
-      uniquePeerRows = getUniqueDBRes meshCfg.redisKeyPrefix peerMatchedKVLiveRows localMatchedKVLiveRows
-   in localMatchedKVLiveRows ++ uniquePeerRows
+  let pkeyOf = getLookupKeyByPKey meshCfg.redisKeyPrefix
+      peerByKey = HM.fromList (map (\r -> (pkeyOf r, r)) peerKvLiveRows)
+      peerIsNewer peerRow localRow = case (rowUpdatedAt peerRow, rowUpdatedAt localRow) of
+        (Just peerAt, Just localAt) -> peerAt > localAt
+        _ -> False
+      freshest localRow = case HM.lookup (pkeyOf localRow) peerByKey of
+        Just peerRow | peerIsNewer peerRow localRow -> peerRow
+        _ -> localRow
+      uniquePeerRows = getUniqueDBRes meshCfg.redisKeyPrefix peerKvLiveRows localKvLiveRows
+   in findAllMatching whereClause (map freshest localKvLiveRows ++ uniquePeerRows)
 
 -- Helper function to deduplicate dead rows from all Redis instances
 deduplicateKVDeadRows :: (KVConnector (table Identity)) => MeshConfig -> [table Identity] -> [table Identity] -> [table Identity]
@@ -553,14 +566,16 @@ callMultiAsync localAction peerActions dbAction = do
   pure (localRes, peerRes, either (Left . DBError AsyncDBCallFailed . show) id dbRes)
 
 preferredConnFromClause :: MeshConfig -> HM.HashMap Text Bool -> [[(Text, Text)]] -> Maybe Text
-preferredConnFromClause meshCfg keyHashMap combinations =
-  DM.listToMaybe
-    [ conn
-      | combo <- combinations,
-        (k, v) <- combo,
-        HM.lookup k keyHashMap == Just True,
-        Just conn <- [preferredConnForGuid meshCfg.kvRedisClouds v]
-    ]
+preferredConnFromClause meshCfg keyHashMap combinations
+  | not meshCfg.kvCloudCodeRouting = Nothing
+  | otherwise =
+      DM.listToMaybe
+        [ conn
+          | combo <- combinations,
+            (k, v) <- combo,
+            HM.lookup k keyHashMap == Just True,
+            Just conn <- [preferredConnForGuid meshCfg.kvRedisClouds v]
+        ]
 
 -- Order in which clouds are probed for a single row: the tagged cloud first, then the rest
 cloudProbePlan :: MeshConfig -> Maybe Text -> (Text, [Text])
