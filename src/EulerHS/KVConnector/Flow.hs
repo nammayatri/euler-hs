@@ -1348,6 +1348,42 @@ findOneFromDB dbConf whereClause = do
 compareCols :: (Ord value) => (table Identity -> value) -> Bool -> table Identity -> table Identity -> Ordering
 compareCols col isAsc r1 r2 = if isAsc then compare (col r1) (col r2) else compare (col r2) (col r1)
 
+-- List reads follow the same per-table cloud rules as single-row reads: a tagged primary key in the
+-- clause (all its alternatives agreeing on one cloud) reads that cloud first, a table that is local-first or has no fallback reads the local cloud,
+-- and the other clouds are asked only when the first cloud returns nothing and fallback is on.
+routedListRead ::
+  forall be table m a.
+  ( Model be table,
+    MeshMeta be table,
+    KVConnector (table Identity),
+    L.MonadFlow m
+  ) =>
+  MeshConfig ->
+  Where be table ->
+  (MeshConfig -> m (MeshResult [a])) ->
+  m (MeshResult [a])
+routedListRead meshCfg whereClause run
+  | not (isMultiCloudRead meshCfg) = run meshCfg
+  | otherwise = case firstCloud of
+    Nothing -> run meshCfg
+    Just conn -> do
+      firstRes <- run (cloudConfigFor meshCfg conn)
+      case firstRes of
+        Right [] | meshCfg.kvRedisCloudFallback -> run meshCfg
+        _ -> pure firstRes
+  where
+    taggedCloud =
+      let combos = getFieldsAndValuesFromClause meshModelTableEntityDescriptor (And whereClause)
+          perCombo = map (\combo -> preferredConnFromClause meshCfg (keyMap @(table Identity)) [combo]) combos
+       in case perCombo of
+            Just conn : rest | all (== Just conn) rest -> Just conn
+            _ -> Nothing
+    firstCloud
+      | isJust taggedCloud = taggedCloud
+      | meshCfg.kvListLocalFirst || not meshCfg.kvRedisCloudFallback = Just (localKvRedis meshCfg)
+      | otherwise = Nothing
+
+
 findAllWithOptionsHelper ::
   forall be table beM m.
   ( HasCallStack,
@@ -1370,7 +1406,31 @@ findAllWithOptionsHelper ::
   Maybe Int ->
   Maybe Int ->
   m (MeshResult [table Identity])
-findAllWithOptionsHelper dbConf meshCfg whereClause orderBy mbLimit mbOffset = do
+findAllWithOptionsHelper dbConf meshCfg whereClause orderBy mbLimit mbOffset = routedListRead meshCfg whereClause (\routedCfg -> findAllWithOptionsHelperImpl dbConf routedCfg whereClause orderBy mbLimit mbOffset)
+
+findAllWithOptionsHelperImpl ::
+  forall be table beM m.
+  ( HasCallStack,
+    BeamRuntime be beM,
+    Model be table,
+    MeshMeta be table,
+    KVConnector (table Identity),
+    Serialize.Serialize (table Identity),
+    Show (table Identity),
+    ToJSON (table Identity),
+    FromJSON (table Identity),
+    L.MonadFlow m,
+    B.HasQBuilder be,
+    BeamRunner beM
+  ) =>
+  DBConfig beM ->
+  MeshConfig ->
+  Where be table ->
+  Maybe (OrderBy table) ->
+  Maybe Int ->
+  Maybe Int ->
+  m (MeshResult [table Identity])
+findAllWithOptionsHelperImpl dbConf meshCfg whereClause orderBy mbLimit mbOffset = do
   let isDisabled = meshCfg.kvHardKilled
       modelName = tableName @(table Identity)
   if not isDisabled
@@ -1560,6 +1620,7 @@ findAllFromKvRedis ::
     KVConnector (table Identity),
     Serialize.Serialize (table Identity),
     FromJSON (table Identity),
+    ToJSON (table Identity),
     L.MonadFlow m
   ) =>
   DBConfig beM ->
@@ -1567,7 +1628,28 @@ findAllFromKvRedis ::
   Where be table ->
   Maybe (OrderBy table) ->
   m (MeshResult [table Identity])
-findAllFromKvRedis dbConf meshCfg whereClause orderBy = do
+findAllFromKvRedis dbConf meshCfg whereClause orderBy = routedListRead meshCfg whereClause (\routedCfg -> findAllFromKvRedisImpl dbConf routedCfg whereClause orderBy)
+
+findAllFromKvRedisImpl ::
+  forall be table beM m.
+  ( HasCallStack,
+    BeamRuntime be beM,
+    BeamRunner beM,
+    B.HasQBuilder be,
+    Model be table,
+    MeshMeta be table,
+    KVConnector (table Identity),
+    Serialize.Serialize (table Identity),
+    FromJSON (table Identity),
+    ToJSON (table Identity),
+    L.MonadFlow m
+  ) =>
+  DBConfig beM ->
+  MeshConfig ->
+  Where be table ->
+  Maybe (OrderBy table) ->
+  m (MeshResult [table Identity])
+findAllFromKvRedisImpl dbConf meshCfg whereClause orderBy = do
   let isDisabled = meshCfg.kvHardKilled
       modelName = tableName @(table Identity)
   if not isDisabled
@@ -1685,7 +1767,28 @@ findAllWithKVConnector ::
   MeshConfig ->
   Where be table ->
   m (MeshResult [table Identity])
-findAllWithKVConnector dbConf meshCfg whereClause = do
+findAllWithKVConnector dbConf meshCfg whereClause = routedListRead meshCfg whereClause (\routedCfg -> findAllWithKVConnectorImpl dbConf routedCfg whereClause)
+
+findAllWithKVConnectorImpl ::
+  forall be table beM m.
+  ( HasCallStack,
+    BeamRuntime be beM,
+    Model be table,
+    MeshMeta be table,
+    KVConnector (table Identity),
+    ToJSON (table Identity),
+    FromJSON (table Identity),
+    Serialize.Serialize (table Identity),
+    L.MonadFlow m,
+    B.HasQBuilder be,
+    BeamRunner beM,
+    JF.TryJsonbFallback beM be table
+  ) =>
+  DBConfig beM ->
+  MeshConfig ->
+  Where be table ->
+  m (MeshResult [table Identity])
+findAllWithKVConnectorImpl dbConf meshCfg whereClause = do
   let findAllQuery = DB.findRows (sqlSelect ! #where_ whereClause ! defaults)
   let isDisabled = meshCfg.kvHardKilled
       modelName = tableName @(table Identity)
@@ -1779,7 +1882,28 @@ findAllWithKVAndConditionalDBInternal ::
   Where be table ->
   Maybe (OrderBy table) ->
   m (MeshResult [table Identity])
-findAllWithKVAndConditionalDBInternal dbConf meshCfg whereClause orderBy = do
+findAllWithKVAndConditionalDBInternal dbConf meshCfg whereClause orderBy = routedListRead meshCfg whereClause (\routedCfg -> findAllWithKVAndConditionalDBInternalImpl dbConf routedCfg whereClause orderBy)
+
+findAllWithKVAndConditionalDBInternalImpl ::
+  forall be table beM m.
+  ( HasCallStack,
+    BeamRuntime be beM,
+    Model be table,
+    MeshMeta be table,
+    KVConnector (table Identity),
+    ToJSON (table Identity),
+    FromJSON (table Identity),
+    Serialize.Serialize (table Identity),
+    L.MonadFlow m,
+    B.HasQBuilder be,
+    BeamRunner beM
+  ) =>
+  DBConfig beM ->
+  MeshConfig ->
+  Where be table ->
+  Maybe (OrderBy table) ->
+  m (MeshResult [table Identity])
+findAllWithKVAndConditionalDBInternalImpl dbConf meshCfg whereClause orderBy = do
   let isDisabled = meshCfg.kvHardKilled
       modelName = tableName @(table Identity)
   if not isDisabled
@@ -1883,6 +2007,7 @@ findAllWithKVInBatchConnector ::
     MeshMeta be table,
     KVConnector (table Identity),
     FromJSON (table Identity),
+    ToJSON (table Identity),
     Serialize.Serialize (table Identity),
     L.MonadFlow m,
     B.HasQBuilder be,
@@ -1898,7 +2023,33 @@ findAllWithKVInBatchConnector ::
   -- | The clause for a subset of the key values
   ([Text] -> Where be table) ->
   m (MeshResult [table Identity])
-findAllWithKVInBatchConnector dbConf meshCfg whereClause rowKey keys mkWhere = do
+findAllWithKVInBatchConnector dbConf meshCfg whereClause rowKey keys mkWhere = routedListRead meshCfg whereClause (\routedCfg -> findAllWithKVInBatchConnectorImpl dbConf routedCfg whereClause rowKey keys mkWhere)
+
+findAllWithKVInBatchConnectorImpl ::
+  forall be table beM m.
+  ( HasCallStack,
+    BeamRuntime be beM,
+    Model be table,
+    MeshMeta be table,
+    KVConnector (table Identity),
+    FromJSON (table Identity),
+    ToJSON (table Identity),
+    Serialize.Serialize (table Identity),
+    L.MonadFlow m,
+    B.HasQBuilder be,
+    BeamRunner beM
+  ) =>
+  DBConfig beM ->
+  MeshConfig ->
+  Where be table ->
+  -- | The row's value for the key column
+  (table Identity -> Text) ->
+  -- | The requested key values (the IN list)
+  [Text] ->
+  -- | The clause for a subset of the key values
+  ([Text] -> Where be table) ->
+  m (MeshResult [table Identity])
+findAllWithKVInBatchConnectorImpl dbConf meshCfg whereClause rowKey keys mkWhere = do
   let modelName = tableName @(table Identity)
       findAllInDB clause = runQuery dbConf $ DB.findRows (sqlSelect' ! #where_ clause ! #orderBy Nothing ! defaults)
   if meshCfg.kvHardKilled
