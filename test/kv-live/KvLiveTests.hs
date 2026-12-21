@@ -117,6 +117,7 @@ meshCfg =
       multiCloudReadEnabled = False,
       kvCloudCodeRouting = True,
       kvCloudCodeWrite = True,
+      kvRedisMigrationPeers = [],
       redisTtl = 3600,
       kvHardKilled = False,
       tableShardModRange = (0, 128),
@@ -348,7 +349,8 @@ runKvLiveTests = do
         tThreeCloudFindAllUnion,
         tThreeCloudUpdateRoutesToOwner,
         tThreeCloudDeleteRoutesToOwner,
-        tRoutingOffWritesStayLocal
+        tRoutingOffWritesStayLocal,
+        tMigrationPeer
       ]
 
   let passed = length (filter (== True) results)
@@ -1349,6 +1351,36 @@ tThreeCloudUpdateRoutesToOwner = do
   ok3 <- check "nothing was written to 6379" $ isNothing onFirst
   ok4 <- check "nothing was written to 6380" $ isNothing onSecond
   pure (and [ok1, ok2, ok3, ok4])
+
+tMigrationPeer :: IO Bool
+tMigrationPeer = do
+  putStrLn "\n[N7] migration peer (6381) is read whatever the cloud read flags say; other clouds keep their flags"
+  let twoClouds = [(0, connName), (1, connNamePeerA)]
+      cfgNoFallback = meshCfg {kvRedisClouds = twoClouds, multiCloudReadEnabled = True, kvRedisCloudFallback = False, kvRedisMigrationPeers = [connNamePeerB]}
+      cfgFlagsOff = meshCfg {kvRedisClouds = twoClouds, kvRedisMigrationPeers = [connNamePeerB]}
+      onPeer = mkRow (guidFor 0 "040") "gN7" "active" 1 Nothing 100
+      onOtherCloud = mkRow "n7-plain-id" "gN7" "active" 2 Nothing 200
+  (a, b, c, d, upd, onThird, onFirst, allRows) <- runFlow $ do
+    _ <- createWithKVConnector dbConf cfgPeerBAsLocal onPeer
+    _ <- createWithKVConnector dbConf cfgPeerAAsLocal onOtherCloud
+    a <- findWithKVConnector dbConf cfgNoFallback [Is id (Eq (id onPeer))]
+    b <- findWithKVConnector dbConf cfgNoFallback [Is id (Eq (id onOtherCloud))]
+    c <- findWithKVConnector dbConf cfgFlagsOff [Is id (Eq (id onPeer))]
+    d <- findWithKVConnector dbConf cfgFlagsOff [Is id (Eq (id onOtherCloud))]
+    u <- updateWithKVConnector dbConf dbConf cfgFlagsOff [Set payload ("changed" :: Text)] [Is id (Eq (id onPeer))]
+    t <- findWithKVConnector dbConf cfgPeerBAsLocal [Is id (Eq (id onPeer))]
+    f <- redisGetRaw connName (pkOf onPeer)
+    rs <- findAllWithKVConnector dbConf cfgFlagsOff [Is groupId (Eq ("gN7" :: Text))]
+    pure (a, b, c, d, u, t, f, rs)
+  ok1 <- check "fallback off: row on the migration peer is found" $ a =?= Just onPeer
+  ok2 <- check "fallback off: row on another cloud is still not searched" $ b =?= Nothing
+  ok3 <- check "flags off: row on the migration peer is found" $ c =?= Just onPeer
+  ok4 <- check "flags off: row on another cloud is not searched" $ d =?= Nothing
+  ok5 <- check "flags off: update returns the changed row" $ (fmap payload <$> upd) =?= Just "changed"
+  ok6 <- check "update lands on the migration peer copy" $ (fmap payload <$> onThird) =?= Just "changed"
+  ok7 <- check "update wrote nothing to the local Redis" $ isNothing onFirst
+  ok8 <- check "flags off: findAll includes the migration peer only" $ sortedIds allRows =?= [id onPeer]
+  pure (and [ok1, ok2, ok3, ok4, ok5, ok6, ok7, ok8])
 
 tThreeCloudDeleteRoutesToOwner :: IO Bool
 tThreeCloudDeleteRoutesToOwner = do

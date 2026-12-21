@@ -491,9 +491,11 @@ deduplicateKVDeadRows meshCfg localKvDeadRows peerKvDeadRows =
 
 -- Connection names of every Redis other than the local one, in priority order
 meshPeerConns :: MeshConfig -> [Text]
-meshPeerConns meshCfg
-  | meshCfg.multiCloudReadEnabled = DL.nub $ filter (/= localKvRedis meshCfg) (map snd meshCfg.kvRedisClouds)
-  | otherwise = []
+meshPeerConns meshCfg = DL.nub $ filter (/= localKvRedis meshCfg) (cloudPeers <> meshCfg.kvRedisMigrationPeers)
+  where
+    cloudPeers
+      | meshCfg.multiCloudReadEnabled = map snd meshCfg.kvRedisClouds
+      | otherwise = []
 
 -- Single-row reads and updates see the other clouds whenever cloud-digit reading is on for the table,
 -- without turning on the fan-out of the list reads.
@@ -503,7 +505,10 @@ rowPeerCfg meshCfg
   | otherwise = meshCfg
 
 isMultiCloudRead :: MeshConfig -> Bool
-isMultiCloudRead meshCfg = meshCfg.multiCloudReadEnabled && meshCfg.meshEnabled && not (null (meshPeerConns meshCfg))
+isMultiCloudRead meshCfg = meshCfg.meshEnabled && not (null (meshPeerConns meshCfg))
+
+localOnlyMeshConfig :: MeshConfig -> MeshConfig
+localOnlyMeshConfig meshCfg = meshCfg {multiCloudReadEnabled = False, kvRedisMigrationPeers = []}
 
 -- Helper function to create configs for multi-cloud Redis queries: local one plus one per peer cloud
 createMultiCloudConfigs :: MeshConfig -> (MeshConfig, [(Text, MeshConfig)])
@@ -512,8 +517,8 @@ createMultiCloudConfigs meshCfg =
 
 cloudConfigFor :: MeshConfig -> Text -> MeshConfig
 cloudConfigFor meshCfg conn
-  | conn == localKvRedis meshCfg = meshCfg {multiCloudReadEnabled = False}
-  | otherwise = meshCfg {kvRedisClouds = singleCloudEntry, multiCloudReadEnabled = False}
+  | conn == localKvRedis meshCfg = localOnlyMeshConfig meshCfg
+  | otherwise = (localOnlyMeshConfig meshCfg) {kvRedisClouds = singleCloudEntry}
   where
     singleCloudEntry = case filter ((== conn) . snd) meshCfg.kvRedisClouds of
       entry : _ -> [entry]
@@ -600,7 +605,7 @@ preferredConnFromClause meshCfg keyHashMap combinations
 cloudProbePlan :: MeshConfig -> Maybe Text -> (Text, [Text])
 cloudProbePlan meshCfg mbPreferred =
   case probeOrder meshCfg mbPreferred of
-    firstConn : restConns -> (firstConn, if meshCfg.kvRedisCloudFallback then restConns else [])
+    firstConn : restConns -> (firstConn, if meshCfg.kvRedisCloudFallback then restConns else filter (`elem` meshCfg.kvRedisMigrationPeers) restConns)
     [] -> (localKvRedis meshCfg, [])
 
 probeOrder :: MeshConfig -> Maybe Text -> [Text]
