@@ -390,9 +390,9 @@ updateOneWithLockKVConnector dbConf replicaDbConfig meshCfg lockCfg mkSetClause 
 
     resolveRowFromKV :: m (MeshResult (KVRowLookup table))
     resolveRowFromKV
-      | isMultiCloudRead meshCfg = do
+      | isMultiCloudRead (rowPeerCfg meshCfg) = do
         let combos = getFieldsAndValuesFromClause meshModelTableEntityDescriptor (And whereClause)
-            (firstConn, restConns) = cloudProbePlan meshCfg (preferredConnFromClause meshCfg (keyMap @(table Identity)) combos)
+            (firstConn, restConns) = cloudProbePlan (rowPeerCfg meshCfg) (preferredConnFromClause meshCfg (keyMap @(table Identity)) combos)
         lookupIn (cloudConfigFor meshCfg firstConn) firstConn >>= \case
           Left err -> pure $ Left err
           Right KVRowMissing | not (null restConns) -> lookupInPeers restConns
@@ -484,9 +484,9 @@ modifyOneKV ::
 modifyOneKV dbConf replicaDbConfig meshCfg whereClause mbSetClause updateWoReturning isLive = do
   let setClause = fromMaybe [] mbSetClause
       updVals = jsonKeyValueUpdates V1 setClause
-  if isMultiCloudRead meshCfg
+  if isMultiCloudRead (rowPeerCfg meshCfg)
     then do
-      cloudResults <- findOneFromRedisAcrossClouds meshCfg (\(live, dead) -> not (null live && null dead)) whereClause
+      cloudResults <- findOneFromRedisAcrossClouds (rowPeerCfg meshCfg) (\(live, dead) -> not (null live && null dead)) whereClause
       case pickCloudResult (localKvRedis meshCfg) cloudResults of
         (conn, kvResult) -> processKvResult kvResult conn updVals setClause
     else do
@@ -1237,7 +1237,7 @@ findOneFromRedis ::
   MeshConfig ->
   Where be table ->
   m (MeshResult ([table Identity], [table Identity]))
-findOneFromRedis meshCfg whereClause
+findOneFromRedis meshCfg0 whereClause
   | isMultiCloudRead meshCfg = do
     cloudResults <- findOneFromRedisAcrossClouds meshCfg (\(live, _) -> not (null (findAllMatching whereClause live))) whereClause
     pure $ case cloudResults of
@@ -1252,6 +1252,8 @@ findOneFromRedis meshCfg whereClause
               e : _ | not hasMatch -> Left e
               _ -> Right (concatMap (fst . snd) ordered, concatMap (snd . snd) ordered)
   | otherwise = findOneFromRedisSingle meshCfg whereClause
+  where
+    meshCfg = rowPeerCfg meshCfg0
 
 findOneFromRedisAcrossClouds ::
   forall be table beM m.

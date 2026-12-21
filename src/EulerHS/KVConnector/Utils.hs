@@ -495,6 +495,13 @@ meshPeerConns meshCfg
   | meshCfg.multiCloudReadEnabled = DL.nub $ filter (/= localKvRedis meshCfg) (map snd meshCfg.kvRedisClouds)
   | otherwise = []
 
+-- Single-row reads and updates see the other clouds whenever cloud-digit reading is on for the table,
+-- without turning on the fan-out of the list reads.
+rowPeerCfg :: MeshConfig -> MeshConfig
+rowPeerCfg meshCfg
+  | meshCfg.kvCloudCodeRouting = meshCfg {multiCloudReadEnabled = True}
+  | otherwise = meshCfg
+
 isMultiCloudRead :: MeshConfig -> Bool
 isMultiCloudRead meshCfg = meshCfg.multiCloudReadEnabled && meshCfg.meshEnabled && not (null (meshPeerConns meshCfg))
 
@@ -512,15 +519,12 @@ cloudConfigFor meshCfg conn
       entry : _ -> [entry]
       [] -> [(-1, conn)]
 
--- A row is written to the cloud named by the digit on its primary key when cloud-code routing is on
--- for its table; otherwise (no tag, routing off) to the local cloud. The returned config sees that
+-- A row is always written to the cloud named by the digit on its primary key; with no tag, to the local cloud. The returned config sees that
 -- cloud's Redis as its only, local one.
 writeCfgFor :: forall table. KVConnector (table Identity) => MeshConfig -> table Identity -> MeshConfig
-writeCfgFor meshCfg row
-  | not meshCfg.kvCloudCodeRouting = meshCfg
-  | otherwise = case taggedConn of
-    Just conn | conn /= localKvRedis meshCfg -> cloudConfigFor meshCfg conn
-    _ -> meshCfg
+writeCfgFor meshCfg row = case taggedConn of
+  Just conn | conn /= localKvRedis meshCfg -> cloudConfigFor meshCfg conn
+  _ -> meshCfg
   where
     PKey keyFields = primaryKey row
     taggedConn = DM.listToMaybe [conn | (_, v) <- keyFields, Just conn <- [preferredConnForGuid meshCfg.kvRedisClouds v]]
