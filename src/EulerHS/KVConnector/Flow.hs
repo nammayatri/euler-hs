@@ -149,7 +149,8 @@ createKV ::
   MeshConfig ->
   table Identity ->
   m (MeshResult (table Identity))
-createKV meshCfg value = do
+createKV meshCfg0 value = do
+  let meshCfg = writeCfgFor meshCfg0 value
   autoIncIdRes <- unsafeJSONSetAutoIncId meshCfg value
   case autoIncIdRes of
     Right val -> do
@@ -199,7 +200,8 @@ createInRedis ::
   MeshConfig ->
   table Identity ->
   m (MeshResult (table Identity))
-createInRedis meshCfg val = do
+createInRedis meshCfg0 val = do
+  let meshCfg = writeCfgFor meshCfg0 val
   let pKeyText = getLookupKeyByPKey meshCfg.redisKeyPrefix val
       shard = getShardedHashTag meshCfg.tableShardModRange pKeyText
       pKey = fromString . T.unpack $ pKeyText <> shard
@@ -451,7 +453,7 @@ updateOneWithLockKVConnector dbConf replicaDbConfig meshCfg lockCfg mkSetClause 
                 Left err -> pure . Left . RedisError $ show err <> " for " <> modelName <> " in updateFromKVMiss"
                 Right _ ->
                   mapRight Just
-                    <$> updateObjectRedis @BP.Pg @BP.Postgres meshCfg (localKvRedis meshCfg) updVals setClause False whereClause row
+                    <$> updateObjectRedis @BP.Pg @BP.Postgres meshCfg (localKvRedis (writeCfgFor meshCfg row)) updVals setClause False whereClause row
 
 modifyOneKV ::
   forall be table beM m.
@@ -508,7 +510,7 @@ modifyOneKV dbConf replicaDbConfig meshCfg whereClause mbSetClause updateWoRetur
         findFromDBIfMatchingFailsRes <- findFromDBIfMatchingFails meshCfg replicaDbConfig whereClause kvLiveRows
         case findFromDBIfMatchingFailsRes of
           (_, Right []) -> pure (KV, Right Nothing)
-          (SQL, Right [dbRow]) -> updateInKVOrSQL (Just dbRow) updVals setClause (localKvRedis meshCfg)
+          (SQL, Right [dbRow]) -> updateInKVOrSQL (Just dbRow) updVals setClause (localKvRedis (writeCfgFor meshCfg dbRow))
           (KV, Right [obj]) ->
             (KV,) . mapRight Just
               <$> ( if isLive
@@ -904,12 +906,12 @@ updateKVAndDBResults meshCfg whereClause eitherDbRows eitherKvRows mbUpdateVals 
             Left err -> return $ Left $ RedisError (show err <> "Primary key => " <> show (getLookupKeyByPKey meshCfg.redisKeyPrefix <$> uniqueDbRows) <> " Secondary key => " <> show (getSecondaryLookupKeys meshCfg.redisKeyPrefix <$> uniqueDbRows) <> " in updateKVAndDBResults")
             Right _ -> do
               let allRows = matchedKVLiveRows ++ uniqueDbRows
-              sequence <$> mapM (updateObjectRedis meshCfg (localKvRedis meshCfg) updVals setClause True whereClause) allRows
+              sequence <$> mapM (\writeRow -> updateObjectRedis meshCfg (localKvRedis (writeCfgFor meshCfg writeRow)) updVals setClause True whereClause writeRow) allRows
         else do
           updateOrDelKVRowRes <-
             if isLive
-              then mapM (updateObjectRedis meshCfg (localKvRedis meshCfg) updVals setClause True whereClause) matchedKVLiveRows
-              else mapM (deleteObjectRedis meshCfg (localKvRedis meshCfg) True whereClause) matchedKVLiveRows
+              then mapM (\writeRow -> updateObjectRedis meshCfg (localKvRedis (writeCfgFor meshCfg writeRow)) updVals setClause True whereClause writeRow) matchedKVLiveRows
+              else mapM (\writeRow -> deleteObjectRedis meshCfg (localKvRedis (writeCfgFor meshCfg writeRow)) True whereClause writeRow) matchedKVLiveRows
           let kvres = foldEither updateOrDelKVRowRes
           case kvres of
             Left err -> return $ Left err
@@ -995,11 +997,11 @@ updateKVAndDBResultsMultiCloud meshCfg whereClause eitherDbRows localKvRows peer
             Left err -> return $ Left $ RedisError (show err <> "Primary key => " <> show (getLookupKeyByPKey meshCfg.redisKeyPrefix <$> uniqueDbRows) <> " Secondary key => " <> show (getSecondaryLookupKeys meshCfg.redisKeyPrefix <$> uniqueDbRows) <> " in updateKVAndDBResultsMultiCloud")
             Right _ -> do
               -- Update local Redis matches in the local Redis
-              localUpdateRes <- sequence <$> mapM (updateObjectRedis meshCfg (localKvRedis meshCfg) updVals setClause True whereClause) localMatchedKVLiveRows
+              localUpdateRes <- sequence <$> mapM (\writeRow -> updateObjectRedis meshCfg (localKvRedis (writeCfgFor meshCfg writeRow)) updVals setClause True whereClause writeRow) localMatchedKVLiveRows
               -- Update peer Redis matches in their own Redis
               peerUpdateRes <- updatePeerRows peerMatchedKVLiveRows
               -- Update DB-only rows in the local Redis
-              dbUpdateRes <- sequence <$> mapM (updateObjectRedis meshCfg (localKvRedis meshCfg) updVals setClause True whereClause) uniqueDbRows
+              dbUpdateRes <- sequence <$> mapM (\writeRow -> updateObjectRedis meshCfg (localKvRedis (writeCfgFor meshCfg writeRow)) updVals setClause True whereClause writeRow) uniqueDbRows
               -- Combine all results
               let allUpdateRes = foldEither [localUpdateRes, peerUpdateRes, dbUpdateRes]
               case allUpdateRes of
@@ -1013,8 +1015,8 @@ updateKVAndDBResultsMultiCloud meshCfg whereClause eitherDbRows localKvRows peer
           -- Update local Redis matches in the local Redis
           localUpdateOrDelRes <-
             if isLive
-              then sequence <$> mapM (updateObjectRedis meshCfg (localKvRedis meshCfg) updVals setClause True whereClause) localMatchedKVLiveRows
-              else sequence <$> mapM (deleteObjectRedis meshCfg (localKvRedis meshCfg) True whereClause) localMatchedKVLiveRows
+              then sequence <$> mapM (\writeRow -> updateObjectRedis meshCfg (localKvRedis (writeCfgFor meshCfg writeRow)) updVals setClause True whereClause writeRow) localMatchedKVLiveRows
+              else sequence <$> mapM (\writeRow -> deleteObjectRedis meshCfg (localKvRedis (writeCfgFor meshCfg writeRow)) True whereClause writeRow) localMatchedKVLiveRows
           -- Update peer Redis matches in their own Redis
           peerUpdateOrDelRes <-
             if isLive
@@ -1348,42 +1350,6 @@ findOneFromDB dbConf whereClause = do
 compareCols :: (Ord value) => (table Identity -> value) -> Bool -> table Identity -> table Identity -> Ordering
 compareCols col isAsc r1 r2 = if isAsc then compare (col r1) (col r2) else compare (col r2) (col r1)
 
--- List reads follow the same per-table cloud rules as single-row reads: a tagged primary key in the
--- clause (all its alternatives agreeing on one cloud) reads that cloud first, a table that is local-first or has no fallback reads the local cloud,
--- and the other clouds are asked only when the first cloud returns nothing and fallback is on.
-routedListRead ::
-  forall be table m a.
-  ( Model be table,
-    MeshMeta be table,
-    KVConnector (table Identity),
-    L.MonadFlow m
-  ) =>
-  MeshConfig ->
-  Where be table ->
-  (MeshConfig -> m (MeshResult [a])) ->
-  m (MeshResult [a])
-routedListRead meshCfg whereClause run
-  | not (isMultiCloudRead meshCfg) = run meshCfg
-  | otherwise = case firstCloud of
-    Nothing -> run meshCfg
-    Just conn -> do
-      firstRes <- run (cloudConfigFor meshCfg conn)
-      case firstRes of
-        Right [] | meshCfg.kvRedisCloudFallback -> run meshCfg
-        _ -> pure firstRes
-  where
-    taggedCloud =
-      let combos = getFieldsAndValuesFromClause meshModelTableEntityDescriptor (And whereClause)
-          perCombo = map (\combo -> preferredConnFromClause meshCfg (keyMap @(table Identity)) [combo]) combos
-       in case perCombo of
-            Just conn : rest | all (== Just conn) rest -> Just conn
-            _ -> Nothing
-    firstCloud
-      | isJust taggedCloud = taggedCloud
-      | meshCfg.kvListLocalFirst || not meshCfg.kvRedisCloudFallback = Just (localKvRedis meshCfg)
-      | otherwise = Nothing
-
-
 findAllWithOptionsHelper ::
   forall be table beM m.
   ( HasCallStack,
@@ -1406,31 +1372,7 @@ findAllWithOptionsHelper ::
   Maybe Int ->
   Maybe Int ->
   m (MeshResult [table Identity])
-findAllWithOptionsHelper dbConf meshCfg whereClause orderBy mbLimit mbOffset = routedListRead meshCfg whereClause (\routedCfg -> findAllWithOptionsHelperImpl dbConf routedCfg whereClause orderBy mbLimit mbOffset)
-
-findAllWithOptionsHelperImpl ::
-  forall be table beM m.
-  ( HasCallStack,
-    BeamRuntime be beM,
-    Model be table,
-    MeshMeta be table,
-    KVConnector (table Identity),
-    Serialize.Serialize (table Identity),
-    Show (table Identity),
-    ToJSON (table Identity),
-    FromJSON (table Identity),
-    L.MonadFlow m,
-    B.HasQBuilder be,
-    BeamRunner beM
-  ) =>
-  DBConfig beM ->
-  MeshConfig ->
-  Where be table ->
-  Maybe (OrderBy table) ->
-  Maybe Int ->
-  Maybe Int ->
-  m (MeshResult [table Identity])
-findAllWithOptionsHelperImpl dbConf meshCfg whereClause orderBy mbLimit mbOffset = do
+findAllWithOptionsHelper dbConf meshCfg whereClause orderBy mbLimit mbOffset = do
   let isDisabled = meshCfg.kvHardKilled
       modelName = tableName @(table Identity)
   if not isDisabled
@@ -1628,28 +1570,7 @@ findAllFromKvRedis ::
   Where be table ->
   Maybe (OrderBy table) ->
   m (MeshResult [table Identity])
-findAllFromKvRedis dbConf meshCfg whereClause orderBy = routedListRead meshCfg whereClause (\routedCfg -> findAllFromKvRedisImpl dbConf routedCfg whereClause orderBy)
-
-findAllFromKvRedisImpl ::
-  forall be table beM m.
-  ( HasCallStack,
-    BeamRuntime be beM,
-    BeamRunner beM,
-    B.HasQBuilder be,
-    Model be table,
-    MeshMeta be table,
-    KVConnector (table Identity),
-    Serialize.Serialize (table Identity),
-    FromJSON (table Identity),
-    ToJSON (table Identity),
-    L.MonadFlow m
-  ) =>
-  DBConfig beM ->
-  MeshConfig ->
-  Where be table ->
-  Maybe (OrderBy table) ->
-  m (MeshResult [table Identity])
-findAllFromKvRedisImpl dbConf meshCfg whereClause orderBy = do
+findAllFromKvRedis dbConf meshCfg whereClause orderBy = do
   let isDisabled = meshCfg.kvHardKilled
       modelName = tableName @(table Identity)
   if not isDisabled
@@ -1767,28 +1688,7 @@ findAllWithKVConnector ::
   MeshConfig ->
   Where be table ->
   m (MeshResult [table Identity])
-findAllWithKVConnector dbConf meshCfg whereClause = routedListRead meshCfg whereClause (\routedCfg -> findAllWithKVConnectorImpl dbConf routedCfg whereClause)
-
-findAllWithKVConnectorImpl ::
-  forall be table beM m.
-  ( HasCallStack,
-    BeamRuntime be beM,
-    Model be table,
-    MeshMeta be table,
-    KVConnector (table Identity),
-    ToJSON (table Identity),
-    FromJSON (table Identity),
-    Serialize.Serialize (table Identity),
-    L.MonadFlow m,
-    B.HasQBuilder be,
-    BeamRunner beM,
-    JF.TryJsonbFallback beM be table
-  ) =>
-  DBConfig beM ->
-  MeshConfig ->
-  Where be table ->
-  m (MeshResult [table Identity])
-findAllWithKVConnectorImpl dbConf meshCfg whereClause = do
+findAllWithKVConnector dbConf meshCfg whereClause = do
   let findAllQuery = DB.findRows (sqlSelect ! #where_ whereClause ! defaults)
   let isDisabled = meshCfg.kvHardKilled
       modelName = tableName @(table Identity)
@@ -1882,28 +1782,7 @@ findAllWithKVAndConditionalDBInternal ::
   Where be table ->
   Maybe (OrderBy table) ->
   m (MeshResult [table Identity])
-findAllWithKVAndConditionalDBInternal dbConf meshCfg whereClause orderBy = routedListRead meshCfg whereClause (\routedCfg -> findAllWithKVAndConditionalDBInternalImpl dbConf routedCfg whereClause orderBy)
-
-findAllWithKVAndConditionalDBInternalImpl ::
-  forall be table beM m.
-  ( HasCallStack,
-    BeamRuntime be beM,
-    Model be table,
-    MeshMeta be table,
-    KVConnector (table Identity),
-    ToJSON (table Identity),
-    FromJSON (table Identity),
-    Serialize.Serialize (table Identity),
-    L.MonadFlow m,
-    B.HasQBuilder be,
-    BeamRunner beM
-  ) =>
-  DBConfig beM ->
-  MeshConfig ->
-  Where be table ->
-  Maybe (OrderBy table) ->
-  m (MeshResult [table Identity])
-findAllWithKVAndConditionalDBInternalImpl dbConf meshCfg whereClause orderBy = do
+findAllWithKVAndConditionalDBInternal dbConf meshCfg whereClause orderBy = do
   let isDisabled = meshCfg.kvHardKilled
       modelName = tableName @(table Identity)
   if not isDisabled
@@ -2023,33 +1902,7 @@ findAllWithKVInBatchConnector ::
   -- | The clause for a subset of the key values
   ([Text] -> Where be table) ->
   m (MeshResult [table Identity])
-findAllWithKVInBatchConnector dbConf meshCfg whereClause rowKey keys mkWhere = routedListRead meshCfg whereClause (\routedCfg -> findAllWithKVInBatchConnectorImpl dbConf routedCfg whereClause rowKey keys mkWhere)
-
-findAllWithKVInBatchConnectorImpl ::
-  forall be table beM m.
-  ( HasCallStack,
-    BeamRuntime be beM,
-    Model be table,
-    MeshMeta be table,
-    KVConnector (table Identity),
-    FromJSON (table Identity),
-    ToJSON (table Identity),
-    Serialize.Serialize (table Identity),
-    L.MonadFlow m,
-    B.HasQBuilder be,
-    BeamRunner beM
-  ) =>
-  DBConfig beM ->
-  MeshConfig ->
-  Where be table ->
-  -- | The row's value for the key column
-  (table Identity -> Text) ->
-  -- | The requested key values (the IN list)
-  [Text] ->
-  -- | The clause for a subset of the key values
-  ([Text] -> Where be table) ->
-  m (MeshResult [table Identity])
-findAllWithKVInBatchConnectorImpl dbConf meshCfg whereClause rowKey keys mkWhere = do
+findAllWithKVInBatchConnector dbConf meshCfg whereClause rowKey keys mkWhere = do
   let modelName = tableName @(table Identity)
       findAllInDB clause = runQuery dbConf $ DB.findRows (sqlSelect' ! #where_ clause ! #orderBy Nothing ! defaults)
   if meshCfg.kvHardKilled
@@ -2200,7 +2053,8 @@ reCacheDBRows meshCfg dbRows = do
   reCacheRes <-
     mapM
       ( \obj -> do
-          let pKeyText = getLookupKeyByPKey meshCfg.redisKeyPrefix obj
+          let rowCfg = writeCfgFor meshCfg obj
+              pKeyText = getLookupKeyByPKey meshCfg.redisKeyPrefix obj
               shard = getShardedHashTag meshCfg.tableShardModRange pKeyText
               pKey = fromString . T.unpack $ pKeyText <> shard
           res <-
@@ -2208,11 +2062,11 @@ reCacheDBRows meshCfg dbRows = do
               ( \secIdx -> do
                   -- Recaching Skeys in redis
                   let sKey = fromString . T.unpack $ secIdx
-                  res1 <- L.runKVDB (localKvRedis meshCfg) $ L.sadd sKey [pKey]
+                  res1 <- L.runKVDB (localKvRedis rowCfg) $ L.sadd sKey [pKey]
                   case res1 of
                     Left err -> return $ Left err
                     Right _ ->
-                      L.runKVDB (localKvRedis meshCfg) $ L.expire sKey meshCfg.redisTtl
+                      L.runKVDB (localKvRedis rowCfg) $ L.expire sKey meshCfg.redisTtl
               )
               $ getSecondaryLookupKeysWithFilters meshCfg.redisKeyPrefix obj
           return $ sequence res

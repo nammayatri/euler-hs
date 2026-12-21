@@ -512,6 +512,19 @@ cloudConfigFor meshCfg conn
       entry : _ -> [entry]
       [] -> [(-1, conn)]
 
+-- A row is written to the cloud named by the digit on its primary key when cloud-code routing is on
+-- for its table; otherwise (no tag, routing off) to the local cloud. The returned config sees that
+-- cloud's Redis as its only, local one.
+writeCfgFor :: forall table. KVConnector (table Identity) => MeshConfig -> table Identity -> MeshConfig
+writeCfgFor meshCfg row
+  | not meshCfg.kvCloudCodeRouting = meshCfg
+  | otherwise = case taggedConn of
+    Just conn | conn /= localKvRedis meshCfg -> cloudConfigFor meshCfg conn
+    _ -> meshCfg
+  where
+    PKey keyFields = primaryKey row
+    taggedConn = DM.listToMaybe [conn | (_, v) <- keyFields, Just conn <- [preferredConnForGuid meshCfg.kvRedisClouds v]]
+
 pickCloudResult :: Text -> [(Text, MeshResult ([table Identity], [table Identity]))] -> (Text, MeshResult ([table Identity], [table Identity]))
 pickCloudResult localConn results =
   case ( [x | x@(_, Right (live, _)) <- results, not (null live)],
