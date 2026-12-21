@@ -23,7 +23,6 @@ meshConfig =
       kvRedisCloudFallback = False,
       multiCloudReadEnabled = False,
       kvCloudCodeRouting = True,
-      kvListLocalFirst = False,
       redisTtl = 43200,
       kvHardKilled = False,
       tableShardModRange = (0, 128),

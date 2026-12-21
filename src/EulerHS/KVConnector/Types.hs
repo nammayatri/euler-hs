@@ -150,7 +150,6 @@ data MeshConfig = MeshConfig
     kvRedisCloudFallback :: Bool,
     multiCloudReadEnabled :: Bool,
     kvCloudCodeRouting :: Bool,
-    kvListLocalFirst :: Bool,
     redisTtl :: L.KVDBDuration,
     kvHardKilled :: Bool,
     tableShardModRange :: (Int, Int),
