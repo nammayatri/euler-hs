@@ -144,6 +144,9 @@ cfgThreeCloud =
       multiCloudReadEnabled = True
     }
 
+cfgThreeCloudNoRouting :: MeshConfig
+cfgThreeCloudNoRouting = cfgThreeCloud {kvCloudCodeRouting = False}
+
 baseTime :: UTCTime
 baseTime = UTCTime (fromGregorian 2026 1 1) (secondsToDiffTime 0)
 
@@ -343,7 +346,8 @@ runKvLiveTests = do
         tCloudFallbackFlag,
         tThreeCloudFindAllUnion,
         tThreeCloudUpdateRoutesToOwner,
-        tThreeCloudDeleteRoutesToOwner
+        tThreeCloudDeleteRoutesToOwner,
+        tRoutingOffWritesStayLocal
       ]
 
   let passed = length (filter (== True) results)
@@ -1359,4 +1363,19 @@ tThreeCloudDeleteRoutesToOwner = do
   ok1 <- check "row is gone for a 3-cloud read" $ afterDel =?= Nothing
   ok2 <- check "6381 holds a DEAD tombstone" $ maybe False ("DEAD" `isPrefxOf`) rawThird
   ok3 <- check "6379 untouched" $ isNothing rawFirst
+  pure (and [ok1, ok2, ok3])
+
+tRoutingOffWritesStayLocal :: IO Bool
+tRoutingOffWritesStayLocal = do
+  putStrLn "\n[N7] 3 clouds, cloud-digit routing off for the table: create and update of a row tagged for cloud 2 stay on 6379"
+  let row = mkRow (guidFor 2 "040") "gN7" "active" 1 Nothing 100
+  (res, onFirst, onThird) <- runFlow $ do
+    _ <- createWithKVConnector dbConf cfgThreeCloudNoRouting row
+    r <- updateWithKVConnector dbConf dbConf cfgThreeCloudNoRouting [Set payload ("changed" :: Text)] [Is id (Eq (id row))]
+    f <- redisGetRaw connName (pkOf row)
+    t <- redisGetRaw connNamePeerB (pkOf row)
+    pure (r, f, t)
+  ok1 <- check "update returns the changed row" $ (fmap payload <$> res) =?= Just "changed"
+  ok2 <- check "6379 holds the row" $ not (isNothing onFirst)
+  ok3 <- check "nothing was written to 6381" $ isNothing onThird
   pure (and [ok1, ok2, ok3])
