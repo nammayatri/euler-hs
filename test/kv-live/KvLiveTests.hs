@@ -116,6 +116,7 @@ meshCfg =
       kvRedisCloudFallback = False,
       multiCloudReadEnabled = False,
       kvCloudCodeRouting = True,
+      kvCloudCodeWrite = True,
       redisTtl = 3600,
       kvHardKilled = False,
       tableShardModRange = (0, 128),
@@ -145,7 +146,7 @@ cfgThreeCloud =
     }
 
 cfgThreeCloudNoRouting :: MeshConfig
-cfgThreeCloudNoRouting = cfgThreeCloud {kvCloudCodeRouting = False}
+cfgThreeCloudNoRouting = cfgThreeCloud {kvCloudCodeWrite = False}
 
 baseTime :: UTCTime
 baseTime = UTCTime (fromGregorian 2026 1 1) (secondsToDiffTime 0)

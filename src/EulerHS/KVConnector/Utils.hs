@@ -519,11 +519,11 @@ cloudConfigFor meshCfg conn
       entry : _ -> [entry]
       [] -> [(-1, conn)]
 
--- Where the table's cloud-digit routing is on, a row is written to the cloud named by the digit on its primary key; with no tag, or with the
--- routing off for the table, to the local cloud. The returned config sees that cloud's Redis as its only, local one.
+-- Where the table's cloud-digit writing is on, a row is written to the cloud named by the digit on its primary key; with no tag, or with the
+-- digit writing off for the table, to the local cloud. The returned config sees that cloud's Redis as its only, local one.
 writeCfgFor :: forall table. KVConnector (table Identity) => MeshConfig -> table Identity -> MeshConfig
 writeCfgFor meshCfg row
-  | not meshCfg.kvCloudCodeRouting = meshCfg
+  | not meshCfg.kvCloudCodeWrite = meshCfg
   | otherwise = case taggedConn of
     Just conn | conn /= localKvRedis meshCfg -> cloudConfigFor meshCfg conn
     _ -> meshCfg
