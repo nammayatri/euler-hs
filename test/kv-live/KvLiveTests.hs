@@ -49,6 +49,7 @@ import EulerHS.KVConnector.Flow
     findAllWithOptionsKVConnector',
     findOneFromKvRedis,
     findWithKVConnector,
+    oneExistsKVConnector,
     updateAllReturningWithKVConnector,
     updateAllWithKVConnector,
     updateOneWithLockKVConnector,
@@ -307,6 +308,9 @@ runKvLiveTests = do
         tFindAllUnionDedup,
         tFindAllFromKvRedis,
         tFindAllConditionalDb,
+        tOneExists,
+        tOneExistsIgnoresStaleDbRows,
+        tOneExistsPeerCloud,
         tFindAllWithOptions,
         tFindAllWithOptionsNoOrder,
         tResidualFilter,
@@ -504,6 +508,60 @@ tFindAllConditionalDb = do
     pure (a, b)
   ok1 <- check "KV-present group ⇒ {cd1}" $ sortedIds kvHit =?= ["cd1"]
   ok2 <- check "KV-absent group ⇒ DB fallback {cd2}" $ sortedIds dbFall =?= ["cd2"]
+  pure (ok1 && ok2)
+
+tOneExists :: IO Bool
+tOneExists = do
+  putStrLn "\n[13a] oneExistsKVConnector — several matches are True from Redis, from Postgres and with KV off; none is False"
+  let existsIn cfg g = oneExistsKVConnector dbConf cfg [Is groupId (Eq (g :: Text))]
+  (kvHit, dbMany, none, kvOff, findOneMany) <- runFlow $ do
+    _ <- createWithKVConnector dbConf meshCfg (mkRow "oe1" "gOEKV" "active" 1 Nothing 100)
+    _ <- createWithKVConnector dbConf meshCfg (mkRow "oe2" "gOEKV" "active" 2 Nothing 200)
+    L.runIO $ insertDbRow (mkRow "oe3" "gOEDB" "active" 1 Nothing 100)
+    L.runIO $ insertDbRow (mkRow "oe4" "gOEDB" "active" 2 Nothing 200)
+    (,,,,)
+      <$> existsIn meshCfg "gOEKV"
+      <*> existsIn meshCfg "gOEDB"
+      <*> existsIn meshCfg "gOENone"
+      <*> existsIn meshCfg {kvHardKilled = True} "gOEDB"
+      <*> findWithKVConnector dbConf meshCfg [Is groupId (Eq ("gOEDB" :: Text))]
+  ok1 <- check "two rows in Redis only ⇒ True" $ kvHit =?= True
+  ok2 <- check "two rows in Postgres only ⇒ True" $ dbMany =?= True
+  ok3 <- check "no rows ⇒ False" $ none =?= False
+  ok4 <- check "KV off, two rows in Postgres ⇒ True" $ kvOff =?= True
+  ok5 <- check "findOne on the same two Postgres rows ⇒ Nothing" $ findOneMany =?= Nothing
+  pure (and [ok1, ok2, ok3, ok4, ok5])
+
+tOneExistsIgnoresStaleDbRows :: IO Bool
+tOneExistsIgnoresStaleDbRows = do
+  putStrLn "\n[13b] oneExistsKVConnector — undrained deletes and updates in Redis win over the stale Postgres rows"
+  let deleted = mkRow "os1" "gOS" "active" 1 Nothing 100
+      changed = mkRow "os2" "gOS" "active" 1 Nothing 200
+      clause = [And [Is groupId (Eq ("gOS" :: Text)), Is cnt (Eq 1)]]
+  (staleOnly, withFresh) <- runFlow $ do
+    forM_ [deleted, changed] $ \row -> do
+      _ <- createWithKVConnector dbConf meshCfg row
+      L.runIO $ insertDbRow row
+    _ <- deleteWithKVConnector dbConf meshCfg [Is id (Eq (id deleted))]
+    _ <- updateWithKVConnector dbConf dbConf meshCfg [Set cnt 9] [Is id (Eq (id changed))]
+    a <- oneExistsKVConnector dbConf meshCfg clause
+    L.runIO $ insertDbRow (mkRow "os3" "gOS" "active" 1 Nothing 300)
+    b <- oneExistsKVConnector dbConf meshCfg clause
+    pure (a, b)
+  ok1 <- check "only stale Postgres rows match ⇒ False" $ staleOnly =?= False
+  ok2 <- check "a Postgres-only row behind the stale ones ⇒ True" $ withFresh =?= True
+  pure (ok1 && ok2)
+
+tOneExistsPeerCloud :: IO Bool
+tOneExistsPeerCloud = do
+  putStrLn "\n[13c] oneExistsKVConnector — a row in another cloud's Redis counts when multi-cloud reads are on"
+  (multi, localOnly) <- runFlow $ do
+    _ <- createWithKVConnector dbConf cfgPeerAAsLocal (mkRow "op1" "gOP" "active" 1 Nothing 100)
+    a <- oneExistsKVConnector dbConf cfgThreeCloud [Is groupId (Eq ("gOP" :: Text))]
+    b <- oneExistsKVConnector dbConf meshCfg [Is groupId (Eq ("gOP" :: Text))]
+    pure (a, b)
+  ok1 <- check "multi-cloud read ⇒ True" $ multi =?= True
+  ok2 <- check "local-only read ⇒ False" $ localOnly =?= False
   pure (ok1 && ok2)
 
 tFindAllWithOptions :: IO Bool

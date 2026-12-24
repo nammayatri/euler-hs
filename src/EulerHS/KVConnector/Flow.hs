@@ -24,6 +24,7 @@ module EulerHS.KVConnector.Flow
     deleteAllReturningWithKVConnector,
     findAllWithKVAndConditionalDBInternal,
     findAllWithKVInBatchConnector,
+    oneExistsKVConnector,
     findOneFromKvRedis,
     findAllFromKvRedis,
   )
@@ -1871,6 +1872,63 @@ findAllWithKVAndConditionalDBInternal dbConf meshCfg whereClause orderBy = do
                   ! defaults
               )
       mapLeft MDBError <$> runQuery dbConf findAllQuery
+
+oneExistsKVConnector ::
+  forall be table beM m.
+  ( HasCallStack,
+    BeamRuntime be beM,
+    Model be table,
+    MeshMeta be table,
+    KVConnector (table Identity),
+    ToJSON (table Identity),
+    FromJSON (table Identity),
+    Serialize.Serialize (table Identity),
+    L.MonadFlow m,
+    B.HasQBuilder be,
+    BeamRunner beM
+  ) =>
+  DBConfig beM ->
+  MeshConfig ->
+  Where be table ->
+  m (MeshResult Bool)
+oneExistsKVConnector dbConf meshCfg whereClause
+  | meshCfg.kvHardKilled = existsInDB []
+  | otherwise =
+    fetchKVRows >>= \case
+      Left err -> pure $ Left err
+      Right (matchedLiveRows, kvRows)
+        | not (null matchedLiveRows) -> do
+          Metrics.incrementKVHitMissMetric "ONE_EXISTS" modelName Metrics.KVHit
+          pure $ Right True
+        | otherwise -> do
+          dbRes <- existsInDB kvRows
+          whenRight dbRes $ \exists ->
+            Metrics.incrementKVHitMissMetric "ONE_EXISTS" modelName (if exists then Metrics.KVMissDBHit else Metrics.KVMissDBMiss)
+          pure dbRes
+  where
+    modelName = tableName @(table Identity)
+
+    fetchKVRows :: m (MeshResult ([table Identity], [table Identity]))
+    fetchKVRows
+      | isMultiCloudRead meshCfg = do
+        let (localOnlyCfg, peerCfgs) = createMultiCloudConfigs meshCfg
+        (localKvRows, peerKvRows) <-
+          callKVPeersAsync
+            (redisFindAll localOnlyCfg whereClause)
+            (map (\(conn, cfg) -> (conn, redisFindAll cfg whereClause)) peerCfgs)
+        pure $ do
+          (localLive, localDead, peerLive, peerDead) <- extractMultiCloudKVRows meshCfg localKvRows peerKvRows
+          pure (matchAndDeduplicateKVRows meshCfg whereClause localLive peerLive, localLive <> localDead <> peerLive <> peerDead)
+      | otherwise = do
+        kvRes <- redisFindAll meshCfg whereClause
+        pure $ (\(live, dead) -> (findAllMatching whereClause live, live <> dead)) <$> kvRes
+
+    existsInDB :: [table Identity] -> m (MeshResult Bool)
+    existsInDB kvRows = do
+      let kvRowCount = HS.size . HS.fromList $ map (getLookupKeyByPKey meshCfg.redisKeyPrefix) kvRows
+          findQuery = DB.findRows (sqlSelect' ! #where_ whereClause ! #limit (Just $ kvRowCount + 1) ! defaults)
+      dbRes <- runQuery dbConf findQuery
+      pure $ bimap MDBError (\dbRows -> not . null $ getUniqueDBRes meshCfg.redisKeyPrefix dbRows kvRows) dbRes
 
 -- | Redis-first find-all for an IN list over one key column (e.g. driverId).
 -- Redis is read once for the whole clause; Postgres is queried only for the requested
