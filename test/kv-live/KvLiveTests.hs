@@ -307,6 +307,7 @@ runKvLiveTests = do
         tFindAll,
         tFindAllEmpty,
         tFindAllUnionDedup,
+        tTargetedListRead,
         tFindAllFromKvRedis,
         tFindAllConditionalDb,
         tAtLeastOneExist,
@@ -484,6 +485,33 @@ tFindAllUnionDedup = do
     L.runIO $ insertDbRow kvRow -- also in DB (simulate drained) → must dedup to one
     findAllWithKVConnector dbConf meshCfg [Is groupId (Eq ("gU11" :: Text))]
   check "KV row + DB-only row, KV row not duplicated ⇒ {u1,u2}" $ sortedIds res =?= ["u1", "u2"]
+
+tTargetedListRead :: IO Bool
+tTargetedListRead = do
+  putStrLn "\n[11b] findAllWithKVConnector — cloud-first list reads (kvTargetedListRead)"
+  let cfgTargeted = cfgMultiCloud {kvTargetedListRead = True}
+      cfgTargetedNoFallback = cfgTargeted {kvRedisCloudFallback = False}
+      byGroup g = [Is groupId (Eq (g :: Text))]
+      gLocal = guidFor 0 "a01"
+      gPeer = guidFor 1 "c02"
+      gFallback = guidFor 0 "d03"
+  (off, onLocal, onPeer, onFallback, onNoFallback) <- runFlow $ do
+    _ <- createWithKVConnector dbConf meshCfg (mkRow "tl1" gLocal "active" 1 Nothing 100)
+    _ <- createWithKVConnector dbConf cfgPeerAAsLocal (mkRow "tl2" gLocal "active" 2 Nothing 200)
+    _ <- createWithKVConnector dbConf cfgPeerAAsLocal (mkRow "tl3" gPeer "active" 3 Nothing 300)
+    _ <- createWithKVConnector dbConf cfgPeerAAsLocal (mkRow "tl4" gFallback "active" 4 Nothing 400)
+    a <- findAllWithKVConnector dbConf cfgMultiCloud (byGroup gLocal)
+    b <- findAllWithKVConnector dbConf cfgTargeted (byGroup gLocal)
+    c <- findAllWithKVConnector dbConf cfgTargeted (byGroup gPeer)
+    d <- findAllWithKVConnector dbConf cfgTargeted (byGroup gFallback)
+    e <- findAllWithKVConnector dbConf cfgTargetedNoFallback (byGroup gFallback)
+    pure (a, b, c, d, e)
+  ok1 <- check "flag off, group tagged local: rows of both clouds ⇒ {tl1,tl2}" $ sortedIds off =?= ["tl1", "tl2"]
+  ok2 <- check "flag on, group tagged local with a local hit: the peer is not asked ⇒ {tl1}" $ sortedIds onLocal =?= ["tl1"]
+  ok3 <- check "flag on, group tagged for the peer cloud: found there ⇒ {tl3}" $ sortedIds onPeer =?= ["tl3"]
+  ok4 <- check "flag on, tagged local but only in the peer, fallback on: found by the fallback ⇒ {tl4}" $ sortedIds onFallback =?= ["tl4"]
+  ok5 <- check "flag on, tagged local but only in the peer, fallback off: not searched ⇒ []" $ sortedIds onNoFallback =?= []
+  pure (ok1 && ok2 && ok3 && ok4 && ok5)
 
 tFindAllFromKvRedis :: IO Bool
 tFindAllFromKvRedis = do

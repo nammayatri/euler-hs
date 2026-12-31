@@ -623,6 +623,19 @@ preferredConnFromClause meshCfg keyHashMap combinations
           Just conn <- [preferredConnForGuid meshCfg.kvRedisClouds v]
       ]
 
+-- Like preferredConnFromClause, but a tagged value on a secondary key also names the cloud, for list reads by a key such as an entity id
+preferredConnFromAnyKey :: MeshConfig -> HM.HashMap Text Bool -> [[(Text, Text)]] -> Maybe Text
+preferredConnFromAnyKey meshCfg keyHashMap combinations
+  | not meshCfg.kvCloudCodeRouting = Nothing
+  | otherwise =
+    DM.listToMaybe
+      [ conn
+        | combo <- combinations,
+          (k, v) <- combo,
+          HM.member k keyHashMap,
+          Just conn <- [preferredConnForGuid meshCfg.kvRedisClouds v]
+      ]
+
 -- Order in which clouds are probed for a single row: the tagged cloud first, then the rest
 cloudProbePlan :: MeshConfig -> Maybe Text -> (Text, [Text])
 cloudProbePlan meshCfg mbPreferred =
