@@ -1386,7 +1386,7 @@ findAllWithOptionsHelper dbConf meshCfg whereClause orderBy mbLimit mbOffset = d
           -- Find from the local and peer clouds in parallel
           let (localOnlyCfg, peerCfgs) = createMultiCloudConfigs meshCfg
           (localKvRows, peerKvRows) <-
-            callKVPeersAsync
+            callKVPeersTargeted meshCfg (preferredConnFromClause meshCfg (keyMap @(table Identity)) (getFieldsAndValuesFromClause meshModelTableEntityDescriptor (And whereClause)))
               (redisFindAll localOnlyCfg whereClause)
               (map (\(conn, cfg) -> (conn, redisFindAll cfg whereClause)) peerCfgs)
           case extractMultiCloudKVRows meshCfg localKvRows peerKvRows of
@@ -1584,7 +1584,7 @@ findAllFromKvRedis dbConf meshCfg whereClause orderBy = do
           -- Find from the local and peer clouds in parallel
           let (localOnlyCfg, peerCfgs) = createMultiCloudConfigs meshCfg
           (localKvRows, peerKvRows) <-
-            callKVPeersAsync
+            callKVPeersTargeted meshCfg (preferredConnFromClause meshCfg (keyMap @(table Identity)) (getFieldsAndValuesFromClause meshModelTableEntityDescriptor (And whereClause)))
               (redisFindAll localOnlyCfg whereClause)
               (map (\(conn, cfg) -> (conn, redisFindAll cfg whereClause)) peerCfgs)
           case extractMultiCloudKVRows meshCfg localKvRows peerKvRows of
@@ -1703,7 +1703,7 @@ findAllWithKVConnector dbConf meshCfg whereClause = do
           -- Find from the local and peer clouds and DB in parallel
           let (localOnlyCfg, peerCfgs) = createMultiCloudConfigs meshCfg
           (localKvRows, peerKvRows, dbRows) <-
-            callMultiAsync
+            callMultiAsyncTargeted meshCfg (preferredConnFromClause meshCfg (keyMap @(table Identity)) (getFieldsAndValuesFromClause meshModelTableEntityDescriptor (And whereClause)))
               (redisFindAll localOnlyCfg whereClause)
               (map (\(conn, cfg) -> (conn, redisFindAll cfg whereClause)) peerCfgs)
               (findAllSql dbConf whereClause)
@@ -1796,7 +1796,7 @@ findAllWithKVAndConditionalDBInternal dbConf meshCfg whereClause orderBy = do
           -- Find from the local and peer clouds in parallel
           let (localOnlyCfg, peerCfgs) = createMultiCloudConfigs meshCfg
           (localKvRows, peerKvRows) <-
-            callKVPeersAsync
+            callKVPeersTargeted meshCfg (preferredConnFromClause meshCfg (keyMap @(table Identity)) (getFieldsAndValuesFromClause meshModelTableEntityDescriptor (And whereClause)))
               (redisFindAll localOnlyCfg whereClause)
               (map (\(conn, cfg) -> (conn, redisFindAll cfg whereClause)) peerCfgs)
           case extractMultiCloudKVRows meshCfg localKvRows peerKvRows of
@@ -1973,7 +1973,7 @@ findAllWithKVInBatchConnector dbConf meshCfg whereClause rowKey keys mkWhere = d
           then do
             let (localOnlyCfg, peerCfgs) = createMultiCloudConfigs meshCfg
             (localKvRows, peerKvRows) <-
-              callKVPeersAsync
+              callKVPeersTargeted meshCfg (preferredConnFromClause meshCfg (keyMap @(table Identity)) (getFieldsAndValuesFromClause meshModelTableEntityDescriptor (And whereClause)))
                 (redisFindAll localOnlyCfg whereClause)
                 (map (\(conn, cfg) -> (conn, redisFindAll cfg whereClause)) peerCfgs)
             pure $
