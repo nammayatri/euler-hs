@@ -24,6 +24,7 @@ meshConfig =
       multiCloudReadEnabled = False,
       kvCloudCodeRouting = True,
       kvCloudCodeWrite = True,
+      kvTargetedListRead = False,
       kvRedisMigrationPeers = [],
       redisTtl = 43200,
       kvHardKilled = False,

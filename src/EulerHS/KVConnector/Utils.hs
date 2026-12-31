@@ -589,6 +589,28 @@ callMultiAsync localAction peerActions dbAction = do
   dbRes <- L.await Nothing dbAwaitable
   pure (localRes, peerRes, either (Left . DBError AsyncDBCallFailed . show) id dbRes)
 
+-- List reads with a tagged key in the filter ask that key's cloud first, and the other clouds only on an empty result when fallback is on
+callKVPeersTargeted :: (L.MonadFlow m) => MeshConfig -> Maybe Text -> m (MeshResult ([a], [a])) -> [(Text, m (MeshResult ([a], [a])))] -> m (MeshResult ([a], [a]), [(Text, MeshResult ([a], [a]))])
+callKVPeersTargeted meshCfg mbPreferred localAction peerActions
+  | not meshCfg.kvTargetedListRead = callKVPeersAsync localAction peerActions
+  | otherwise = case mbPreferred of
+    Nothing -> callKVPeersAsync localAction peerActions
+    Just preferred -> do
+      let (firstActions, restActions) = DL.partition ((== preferred) . fst) peerActions
+      res@(localRes, firstRes) <- callKVPeersAsync localAction firstActions
+      if null restActions || not meshCfg.kvRedisCloudFallback || any (either (const False) (not . null . fst)) (localRes : map snd firstRes)
+        then pure res
+        else do
+          restRes <- awaitAllKV (map snd restActions)
+          pure (localRes, firstRes ++ zip (map fst restActions) restRes)
+
+callMultiAsyncTargeted :: (L.MonadFlow m) => MeshConfig -> Maybe Text -> m (MeshResult ([a], [a])) -> [(Text, m (MeshResult ([a], [a])))] -> m (Either DBError c) -> m (MeshResult ([a], [a]), [(Text, MeshResult ([a], [a]))], Either DBError c)
+callMultiAsyncTargeted meshCfg mbPreferred localAction peerActions dbAction = do
+  dbAwaitable <- L.awaitableFork dbAction
+  (localRes, peerRes) <- callKVPeersTargeted meshCfg mbPreferred localAction peerActions
+  dbRes <- L.await Nothing dbAwaitable
+  pure (localRes, peerRes, either (Left . DBError AsyncDBCallFailed . show) id dbRes)
+
 preferredConnFromClause :: MeshConfig -> HM.HashMap Text Bool -> [[(Text, Text)]] -> Maybe Text
 preferredConnFromClause meshCfg keyHashMap combinations
   | not meshCfg.kvCloudCodeRouting = Nothing
@@ -598,6 +620,19 @@ preferredConnFromClause meshCfg keyHashMap combinations
         | combo <- combinations,
           (k, v) <- combo,
           HM.lookup k keyHashMap == Just True,
+          Just conn <- [preferredConnForGuid meshCfg.kvRedisClouds v]
+      ]
+
+-- Like preferredConnFromClause, but a tagged value on a secondary key also names the cloud, for list reads by a key such as an entity id
+preferredConnFromAnyKey :: MeshConfig -> HM.HashMap Text Bool -> [[(Text, Text)]] -> Maybe Text
+preferredConnFromAnyKey meshCfg keyHashMap combinations
+  | not meshCfg.kvCloudCodeRouting = Nothing
+  | otherwise =
+    DM.listToMaybe
+      [ conn
+        | combo <- combinations,
+          (k, v) <- combo,
+          HM.member k keyHashMap,
           Just conn <- [preferredConnForGuid meshCfg.kvRedisClouds v]
       ]
 
